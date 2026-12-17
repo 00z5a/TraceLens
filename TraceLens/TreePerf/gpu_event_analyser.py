@@ -11,11 +11,15 @@ from ..util import TraceEventUtils, merge_intervals
 
 
 class GPUEventAnalyser:
-    def __init__(self, events):
+    def __init__(self, events, events_by_uid=None):
         """
         Initialize with a list of event dictionaries.
+
+        events_by_uid: optional UID -> event index used to resolve a kernel's
+        parent cpu_op when ``events`` does not contain the non-GPU events.
         """
         self.events = events
+        self.events_by_uid = events_by_uid
 
     @staticmethod
     def subtract_intervalsA_from_B(intervals_to_subtract, intervals):
@@ -126,9 +130,11 @@ class GPUEventAnalyser:
             active_uids = set()
             event_map = {event["UID"]: event for event in gpu_events}
 
-            all_events_by_uid = {
-                event["UID"]: event for event in self.events if "UID" in event
-            }
+            all_events_by_uid = self.events_by_uid
+            if all_events_by_uid is None:
+                all_events_by_uid = {
+                    event["UID"]: event for event in self.events if "UID" in event
+                }
 
             def _get_cpu_op_uid(event):
                 """Walk up parent chain to find the nearest cpu_op ancestor UID."""

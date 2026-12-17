@@ -570,6 +570,76 @@ def _build_two_cpu_op_trace(
     ]
 
 
+@pytest.mark.parametrize("gpu_timeline_first", [False, True])
+def test_kernels_of_one_cpu_op_not_marked_overlapping_by_analyzer(gpu_timeline_first):
+    """TreePerfAnalyzer runs GPUEventAnalyser on kernel-only lists; the parent
+    chain to the shared cpu_op must still resolve, whichever method runs first."""
+    events = [
+        _mk_event("cpu_op", "custom::two_stream", ts=810, dur=40, pid=100, tid=100)
+    ]
+    for corr, launch_ts, kernel_ts, stream in (
+        (100, 815, 1000, 7),
+        (200, 830, 1050, 8),
+    ):
+        events += [
+            _mk_event(
+                "cuda_runtime",
+                "hipLaunchKernel",
+                ts=launch_ts,
+                dur=5,
+                pid=100,
+                tid=100,
+                args={"correlation": corr},
+            ),
+            _mk_event(
+                "kernel",
+                f"kernel_on_stream_{stream}",
+                ts=kernel_ts,
+                dur=100,
+                pid=0,
+                tid=stream,
+                args={"correlation": corr, "stream": stream},
+            ),
+            _mk_ac2g(corr, pid=0, tid=stream, ts=kernel_ts, phase="s"),
+            _mk_ac2g(corr, pid=0, tid=stream, ts=kernel_ts, phase="f"),
+        ]
+
+    tree = TraceToTree(deepcopy(events))
+    analyzer = TreePerfAnalyzer(tree, add_python_func=False)
+    if gpu_timeline_first:
+        analyzer.get_df_gpu_timeline()
+    launchers = analyzer.get_kernel_launchers()
+
+    kernels = [e for e in tree.events if e.get("cat") == "kernel"]
+    assert [k["overlapping_uids"] for k in kernels] == [set(), set()]
+    launcher = _get_launcher_by_name(launchers, "custom::two_stream")
+    assert not launcher["overlapping_kernels_details"]
+
+
+def test_overlap_info_after_tree_is_filtered():
+    """Extensions drop events from the tree after the analyzer is built, so
+    overlaps must not be computed before the first query."""
+    tree = TraceToTree(
+        _build_two_cpu_op_trace(
+            kernel_a_ts=1000, kernel_a_dur=100, kernel_b_ts=1050, kernel_b_dur=100
+        )
+    )
+    analyzer = TreePerfAnalyzer(tree, add_python_func=False)
+
+    dropped = next(e["UID"] for e in tree.events if e.get("name") == "gemm_kernel")
+    tree.events = [e for e in tree.events if e["UID"] != dropped]
+    tree.events_by_uid = {e["UID"]: e for e in tree.events}
+    for event in tree.events:
+        for key in ("children", "gpu_events"):
+            if key in event:
+                event[key] = [uid for uid in event[key] if uid != dropped]
+
+    launchers = analyzer.get_kernel_launchers()
+
+    launcher = _get_launcher_by_name(launchers, "aten::add")
+    assert not launcher["overlapping_kernels_details"]
+
+
 def _get_launcher_by_name(launchers, name):
     return next(l for l in launchers if l["name"] == name)
 

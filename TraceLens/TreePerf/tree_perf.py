@@ -318,7 +318,9 @@ class TreePerfAnalyzer:
         enable_origami_sdpa_tile=False,
     ):
         self.jax = jax
-        self.GPUEventAnalyser = GPUEventAnalyser if not jax else JaxGPUEventAnalyser
+        self.GPUEventAnalyser = (
+            self._torch_gpu_event_analyser if not jax else JaxGPUEventAnalyser
+        )
         self.tree = tree
         self.trace_metadata = self.tree.trace_metadata
         self.detect_recompute = detect_recompute
@@ -369,6 +371,13 @@ class TreePerfAnalyzer:
 
         self.op_to_perf_model_class_map = op_to_perf_model_class_map
         self.op_categorizer = categorize_torch_op
+
+    def _torch_gpu_event_analyser(self, events):
+        # Callers pass kernel-only lists. The overlap sweep needs the tree's
+        # non-GPU events to tell which kernels share a cpu_op.
+        return GPUEventAnalyser(
+            events, events_by_uid=getattr(self.tree, "events_by_uid", None)
+        )
 
     def register_op_projection(self, label, op_projection):
         """Report ``op_projection(work, arch)`` under ``label``:
@@ -2243,9 +2252,9 @@ class TreePerfAnalyzer:
                         if self.tree.get_UID2event(uid)
                     ]
                     if gpu_events:
-                        busy_time = GPUEventAnalyser(gpu_events).compute_metrics()[
-                            "busy_time"
-                        ]
+                        busy_time = self._torch_gpu_event_analyser(
+                            gpu_events
+                        ).compute_metrics()["busy_time"]
                         row["Kernel Time (µs)"] = busy_time
 
             rows.append(row)
@@ -2892,7 +2901,7 @@ class TreePerfAnalyzer:
                 gpu_events = [
                     self.tree.get_UID2event(uid) for uid in cpu_op.get("gpu_events", [])
                 ]
-                cpu_op["gpu_busy_time"] = GPUEventAnalyser(
+                cpu_op["gpu_busy_time"] = self._torch_gpu_event_analyser(
                     gpu_events
                 ).compute_metrics()["busy_time"]
             if cpu_op.get("kernel_count") is None:
@@ -2931,7 +2940,7 @@ class TreePerfAnalyzer:
                     self.tree.get_UID2event(uid)
                     for uid in nn_module_event.get("gpu_events", [])
                 ]
-                nn_module_event["gpu_busy_time"] = GPUEventAnalyser(
+                nn_module_event["gpu_busy_time"] = self._torch_gpu_event_analyser(
                     gpu_events
                 ).compute_metrics()["busy_time"]
             if nn_module_event.get("kernel_count") is None:
@@ -3016,7 +3025,9 @@ class TreePerfAnalyzer:
         gpu_events_subtree = [
             self.tree.get_UID2event(uid) for uid in gpu_events_subtree_UIDs
         ]
-        gpu_time = GPUEventAnalyser(gpu_events_subtree).compute_metrics()["busy_time"]
+        gpu_time = self._torch_gpu_event_analyser(gpu_events_subtree).compute_metrics()[
+            "busy_time"
+        ]
         node["GPU Time"] = gpu_time
         node["nn Parent GPU Time"] = parent_gpu_time
 
@@ -3042,7 +3053,7 @@ class TreePerfAnalyzer:
             gpu_events_remaining = [
                 self.tree.get_UID2event(uid) for uid in remaining_gpu_events_UIDs
             ]
-            gpu_time_remaining = GPUEventAnalyser(
+            gpu_time_remaining = self._torch_gpu_event_analyser(
                 gpu_events_remaining
             ).compute_metrics()["busy_time"]
             node["Non-nn.Module GPU Time"] = gpu_time_remaining
